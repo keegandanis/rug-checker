@@ -52,11 +52,12 @@ const card = (ca, out, m, isNew) => {
   const freeze = out.includes("Can freeze wallets: true");
   const top = Number(out.match(/without pools: ([\d.]+)/)[1]);
   const flags = [];
+  const old = m && m.age > 720 && m.liq > 100000;
   let score = 8;
   const hit = (bad, points, text) => { if (bad) { score -= points; flags.push(text); } };
   hit(mint, 5, "Someone can mint more");
   hit(freeze, 5, "Someone can freeze wallets");
-  hit(top > 30, 3, "Top 10 hold over 30%");
+  hit(top > 30, old ? 1 : 3, "Top 10 hold over 30%");
   hit(top > 20 && top <= 30, 1, "Top 10 hold over 20%");
   if (!m) {
     hit(true, 5, "No trading data found");
@@ -66,8 +67,8 @@ const card = (ca, out, m, isNew) => {
     hit(!isNew && m.liq >= 10000 && m.liq < 30000, 2, "Low liquidity");
     hit(!isNew && m.age < 24, 2, "Less than a day old");
     hit(m.change < -50, 4, "Price down over 50% in 24h");
-    hit(m.trades > 500 && m.avg < 20, 3, "Possible volume bots: lots of tiny trades");
-    hit(m.even, 2, "Possible volume bots: buys and sells are nearly equal");
+    hit(!old && m.trades > 500 && m.avg < 20, 3, "Possible volume bots: lots of tiny trades");
+    hit(!old && m.even, 2, "Possible volume bots: buys and sells are nearly equal");
     hit(!isNew && m.vol > m.liq * 20, 2, "Possible fake volume: huge next to liquidity");
     hit(m.buyers > 50 && m.sellers < m.buyers * 0.2, 4, "Very few sellers: may be hard to sell");
     hit(m.vol < 1000, 2, "Almost no trading");
