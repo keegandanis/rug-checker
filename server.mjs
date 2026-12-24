@@ -23,21 +23,28 @@ const page = (body) => `<!doctype html><meta charset="utf-8">
 ${body}
 <p class="note">A good score does not mean safe. Locked liquidity and linked wallets aren't checked, so the top score is 8.</p></main>`;
 
+const cache = new Map();
 const market = async (ca) => {
-  const res = await fetch(`https://api.geckoterminal.com/api/v2/networks/solana/tokens/${ca}/pools`);
-  if (!res.ok) throw new Error("GeckoTerminal " + res.status);
-  const pools = (await res.json()).data.map((p) => p.attributes);
+  const old = cache.get(ca);
+  if (old && Date.now() - old.at < 60000) return old.data;
+  const res = await fetch("https://api.dexscreener.com/token-pairs/v1/solana/" + ca);
+  if (!res.ok) throw new Error("DexScreener " + res.status);
+  const pools = await res.json();
   if (!pools.length) return null;
-  const main = pools.sort((a, b) => b.reserve_in_usd - a.reserve_in_usd)[0];
-  const t = main.transactions.h24;
-  return {
-    liq: Number(main.reserve_in_usd),
-    vol: Number(main.volume_usd.h24),
-    change: Number(main.price_change_percentage.h24),
-    age: (Date.now() - Math.min(...pools.map((p) => Date.parse(p.pool_created_at)))) / 3600000,
-    buyers: t.buyers, sellers: t.sellers,
-    perWallet: (t.buys + t.sells) / Math.max(t.buyers + t.sellers, 1),
+  const main = [...pools].sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))[0];
+  const { buys = 0, sells = 0 } = main.txns?.h24 || {};
+  const data = {
+    liq: main.liquidity?.usd || 0,
+    vol: main.volume?.h24 || 0,
+    change: main.priceChange?.h24 || 0,
+    age: (Date.now() - Math.min(...pools.map((p) => p.pairCreatedAt || Date.now()))) / 3600000,
+    buyers: buys, sellers: sells,
+    trades: buys + sells,
+    avg: (main.volume?.h24 || 0) / Math.max(buys + sells, 1),
+    even: buys + sells > 500 && Math.abs(buys - sells) / (buys + sells) < 0.03,
   };
+  cache.set(ca, { at: Date.now(), data });
+  return data;
 };
 
 const card = (ca, out, m, isNew) => {
@@ -59,7 +66,8 @@ const card = (ca, out, m, isNew) => {
     hit(!isNew && m.liq >= 10000 && m.liq < 30000, 2, "Low liquidity");
     hit(!isNew && m.age < 24, 2, "Less than a day old");
     hit(m.change < -50, 4, "Price down over 50% in 24h");
-    hit(m.perWallet > 4, 3, "Possible volume bots: few wallets, many trades");
+    hit(m.trades > 500 && m.avg < 20, 3, "Possible volume bots: lots of tiny trades");
+    hit(m.even, 2, "Possible volume bots: buys and sells are nearly equal");
     hit(!isNew && m.vol > m.liq * 20, 2, "Possible fake volume: huge next to liquidity");
     hit(m.buyers > 50 && m.sellers < m.buyers * 0.2, 4, "Very few sellers: may be hard to sell");
     hit(m.vol < 1000, 2, "Almost no trading");
@@ -76,7 +84,7 @@ ${flags.map((f) => `<p class="flag">⚠️ ${f}</p>`).join("")}
 ${row("Can mint more", mint ? "Yes" : "No")}
 ${row("Can freeze wallets", freeze ? "Yes" : "No")}
 ${row("Top 10 hold", top + "%")}
-${m ? row("Liquidity", usd(m.liq)) + row("24h volume", usd(m.vol)) + row("Trades per wallet", m.perWallet.toFixed(1)) : ""}
+${m ? row("Liquidity", usd(m.liq)) + row("24h volume", usd(m.vol)) + row("Average trade", usd(m.avg)) : ""}
 <p class="ca">${ca}</p></div>`;
 };
 
