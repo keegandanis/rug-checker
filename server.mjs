@@ -1,19 +1,18 @@
 import http from "node:http";
 import { execFile } from "node:child_process";
 
-const css = `
-*{box-sizing:border-box}
+const css = `*{box-sizing:border-box}
 body{margin:0;min-height:100vh;background:radial-gradient(circle at 50% 0,#1c2b0a,#090909 60%);color:#eee;font-family:system-ui,sans-serif}
 main{max-width:480px;margin:0 auto;padding:48px 16px;text-align:center}
 h1{font-size:44px;margin:0;color:#B6FF3B;text-shadow:0 0 24px #b6ff3b66}
 form{display:flex;gap:8px;margin:28px 0}
 input,button{padding:14px;border-radius:12px;font-size:15px}
 input{flex:1;min-width:0;background:#141414;border:1px solid #333;color:#eee}
-button{background:#B6FF3B;border:0;font-weight:700;cursor:pointer}
+button{background:#B6FF3B;border:0;font-weight:700}
 .card{background:#141414;border:2px solid var(--c);border-radius:20px;padding:24px;box-shadow:0 0 40px -12px var(--c)}
 .score{font-size:80px;font-weight:800;color:var(--c)}
-.score small{font-size:24px;color:#777}
-.row{display:flex;justify-content:space-between;padding:12px 0;border-top:1px solid #262626}
+.row{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid #262626}
+.flag{text-align:left;color:#ffb020}
 .ca,.note{color:#777;font-size:12px;word-break:break-all}`;
 
 const page = (body) => `<!doctype html><meta charset="utf-8">
@@ -24,21 +23,58 @@ const page = (body) => `<!doctype html><meta charset="utf-8">
 ${body}
 <p class="note">A good score does not mean safe. Locked liquidity and linked wallets aren't checked, so the top score is 8.</p></main>`;
 
-const card = (ca, out) => {
+const market = async (ca) => {
+  const res = await fetch(`https://api.geckoterminal.com/api/v2/networks/solana/tokens/${ca}/pools`);
+  if (!res.ok) throw new Error("GeckoTerminal " + res.status);
+  const pools = (await res.json()).data.map((p) => p.attributes);
+  if (!pools.length) return null;
+  const main = pools.sort((a, b) => b.reserve_in_usd - a.reserve_in_usd)[0];
+  const t = main.transactions.h24;
+  return {
+    liq: Number(main.reserve_in_usd),
+    vol: Number(main.volume_usd.h24),
+    change: Number(main.price_change_percentage.h24),
+    age: (Date.now() - Math.min(...pools.map((p) => Date.parse(p.pool_created_at)))) / 3600000,
+    buyers: t.buyers, sellers: t.sellers,
+    perWallet: (t.buys + t.sells) / Math.max(t.buyers + t.sellers, 1),
+  };
+};
+
+const card = (ca, out, m) => {
   const mint = out.includes("Can mint more: true");
   const freeze = out.includes("Can freeze wallets: true");
   const top = Number(out.match(/without pools: ([\d.]+)/)[1]);
-  const verdict = out.match(/VERDICT: (.+)/)[1];
-  let score = 8 - (mint ? 4 : 0) - (freeze ? 4 : 0) - (top > 50 ? 5 : top > 30 ? 3 : top > 20 ? 1 : 0);
-  if (verdict === "HIGH RISK") score = Math.min(score, 3);
+  const flags = [];
+  let score = 8;
+  const hit = (bad, points, text) => { if (bad) { score -= points; flags.push(text); } };
+  hit(mint, 5, "Someone can mint more");
+  hit(freeze, 5, "Someone can freeze wallets");
+  hit(top > 30, 3, "Top 10 hold over 30%");
+  hit(top > 20 && top <= 30, 1, "Top 10 hold over 20%");
+  if (!m) {
+    hit(true, 5, "No trading data found");
+  } else {
+    hit(m.liq < 10000, 4, "Very low liquidity");
+    hit(m.liq >= 10000 && m.liq < 30000, 2, "Low liquidity");
+    hit(m.age < 24, 2, "Less than a day old");
+    hit(m.change < -50, 4, "Price down over 50% in 24h");
+    hit(m.perWallet > 4, 3, "Possible volume bots: few wallets, many trades");
+    hit(m.vol > m.liq * 20, 2, "Possible fake volume: huge next to liquidity");
+    hit(m.buyers > 50 && m.sellers < m.buyers * 0.2, 4, "Very few sellers: may be hard to sell");
+    hit(m.vol < 1000, 2, "Almost no trading");
+  }
   score = Math.max(score, 1);
-  const color = verdict === "HIGH RISK" ? "#ff4d4d" : verdict === "SOME RED FLAGS" ? "#ffb020" : "#B6FF3B";
+  const [verdict, color] = score <= 3 ? ["HIGH RISK", "#ff4d4d"]
+    : score <= 6 ? ["SOME RED FLAGS", "#ffb020"] : ["NO MAJOR FLAGS FOUND", "#B6FF3B"];
   const row = (name, value) => `<div class="row"><span>${name}</span><b>${value}</b></div>`;
+  const usd = (n) => "$" + Math.round(n).toLocaleString("en-US");
   return `<div class="card" style="--c:${color}">
-<div class="score">${score}<small>/10</small></div><h2>${verdict}</h2>
-${row("Can mint more", mint ? "⚠️ Yes" : "✅ No")}
-${row("Can freeze wallets", freeze ? "⚠️ Yes" : "✅ No")}
+<div class="score">${score}/10</div><h2>${verdict}</h2>
+${flags.map((f) => `<p class="flag">⚠️ ${f}</p>`).join("")}
+${row("Can mint more", mint ? "Yes" : "No")}
+${row("Can freeze wallets", freeze ? "Yes" : "No")}
 ${row("Top 10 hold", top + "%")}
+${m ? row("Liquidity", usd(m.liq)) + row("24h volume", usd(m.vol)) + row("Trades per wallet", m.perWallet.toFixed(1)) : ""}
 <p class="ca">${ca}</p></div>`;
 };
 
@@ -50,6 +86,13 @@ http.createServer((req, res) => {
   };
   if (!ca) return send("");
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(ca)) return send("<p>That isn't a coin address.</p>");
-  execFile("node", ["check.mjs", ca], (err, out) =>
-    send(err ? "<p>Couldn't check that coin.</p>" : card(ca, out)));
+  execFile("node", ["check.mjs", ca], async (err, out, errOut) => {
+    try {
+      if (err) throw new Error(errOut);
+      send(card(ca, out, await market(ca)));
+    } catch (e) {
+      console.error(e);
+      send("<p>Couldn't check that coin. Try again in a minute.</p>");
+    }
+  });
 }).listen(process.env.PORT || 3000);
