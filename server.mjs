@@ -6,7 +6,7 @@ body{margin:0;min-height:100vh;background:radial-gradient(circle at 50% 0,#1c2b0
 main{max-width:480px;margin:0 auto;padding:48px 16px;text-align:center}
 h1{font-size:44px;margin:0;color:#B6FF3B;text-shadow:0 0 24px #b6ff3b66}
 form{display:flex;gap:8px;margin:28px 0}
-input,button{padding:14px;border-radius:12px;font-size:15px}
+input,button,select{padding:14px;border-radius:12px;font-size:15px}
 input{flex:1;min-width:0;background:#141414;border:1px solid #333;color:#eee}
 button{background:#B6FF3B;border:0;font-weight:700}
 .card{background:#141414;border:2px solid var(--c);border-radius:20px;padding:24px;box-shadow:0 0 40px -12px var(--c)}
@@ -19,7 +19,7 @@ const page = (body) => `<!doctype html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Rug Checker</title><style>${css}</style>
 <main><h1>Rug Checker</h1><p>Check it before you ape.</p>
-<form><input name="ca" placeholder="Paste coin address" required><button>Check</button></form>
+<form><input name="ca" placeholder="Paste coin address" required><select name="mode"><option value="migrated">Migrated</option><option value="new">New pair</option></select><button>Check</button></form>
 ${body}
 <p class="note">A good score does not mean safe. Locked liquidity and linked wallets aren't checked, so the top score is 8.</p></main>`;
 
@@ -40,7 +40,7 @@ const market = async (ca) => {
   };
 };
 
-const card = (ca, out, m) => {
+const card = (ca, out, m, isNew) => {
   const mint = out.includes("Can mint more: true");
   const freeze = out.includes("Can freeze wallets: true");
   const top = Number(out.match(/without pools: ([\d.]+)/)[1]);
@@ -54,15 +54,17 @@ const card = (ca, out, m) => {
   if (!m) {
     hit(true, 5, "No trading data found");
   } else {
-    hit(m.liq < 10000, 4, "Very low liquidity");
-    hit(m.liq >= 10000 && m.liq < 30000, 2, "Low liquidity");
-    hit(m.age < 24, 2, "Less than a day old");
+    hit(isNew && m.liq < 3000, 3, "Almost no liquidity");
+    hit(!isNew && m.liq < 10000, 4, "Very low liquidity");
+    hit(!isNew && m.liq >= 10000 && m.liq < 30000, 2, "Low liquidity");
+    hit(!isNew && m.age < 24, 2, "Less than a day old");
     hit(m.change < -50, 4, "Price down over 50% in 24h");
     hit(m.perWallet > 4, 3, "Possible volume bots: few wallets, many trades");
-    hit(m.vol > m.liq * 20, 2, "Possible fake volume: huge next to liquidity");
+    hit(!isNew && m.vol > m.liq * 20, 2, "Possible fake volume: huge next to liquidity");
     hit(m.buyers > 50 && m.sellers < m.buyers * 0.2, 4, "Very few sellers: may be hard to sell");
     hit(m.vol < 1000, 2, "Almost no trading");
   }
+  if (isNew) { flags.push("New pair: very risky by nature"); score = Math.min(score, 6); }
   score = Math.max(score, 1);
   const [verdict, color] = score <= 3 ? ["HIGH RISK", "#ff4d4d"]
     : score <= 6 ? ["SOME RED FLAGS", "#ffb020"] : ["NO MAJOR FLAGS FOUND", "#B6FF3B"];
@@ -89,7 +91,7 @@ http.createServer((req, res) => {
   execFile("node", ["check.mjs", ca], async (err, out, errOut) => {
     try {
       if (err) throw new Error(errOut);
-      send(card(ca, out, await market(ca)));
+      send(card(ca, out, await market(ca), req.url.includes("mode=new")));
     } catch (e) {
       console.error(e);
       send("<p>Couldn't check that coin. Try again in a minute.</p>");
